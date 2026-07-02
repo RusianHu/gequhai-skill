@@ -9,6 +9,12 @@ description: Use this skill whenever the user wants to search songs, singers, ly
 
 优先使用 CLI；只有在 CLI 无法覆盖目标页面或结果需要人工校验时，才回退到浏览器自动化。
 
+## 命名与安装位置
+
+- **skill 标识**：`gequhai`（即本文件 frontmatter 的 `name`，也是安装后的 skill 目录名）。
+- **仓库 / 发布包名**：`gequhai-skill`（GitHub 仓库与 `dist/` 压缩包命名用）。
+- 两者是「源仓库」与「skill 本体」的关系：仓库 `gequhai-skill` 是源，`scripts/install.ps1` 把 SKILL.md 安装到 `~/.roo/skills/gequhai/SKILL.md`，CLI 安装到 `~/.opencli/clis/gequhai`。安装后的 skill 目录名与 `name` 一致，均为 `gequhai`。
+
 ## 何时使用
 
 当用户有以下意图时，使用本 skill：
