@@ -4,5 +4,6 @@
 /dist/
 /release/
 /tmp/
+/.tmp/
 *.zip
 AGENTS.md
