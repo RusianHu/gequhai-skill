@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as https from 'node:https';
 import * as http from 'node:http';
+import { fileURLToPath } from 'node:url';
 
 cli({
   site: 'gequhai',
@@ -40,18 +41,33 @@ cli({
     const t1 = Date.now();
     await page.wait({ time: 2 });
 
-    // 从页面 HTML 中提取编码后的 play_id、歌曲信息
+    // 从页面 HTML 与站点脚本中提取编码后的 play_id、歌曲信息、已解析的 MP3 直链。
+    // play.js 会在页面加载后主动调用 /api/music；优先复用它的结果，避免同一会话内二次请求触发频控。
     const info = await page.evaluate(`
       (() => {
-        const appData = window.appData || {};
-        const playId = window.play_id || '';
-        const mp3Type = window.mp3_type ?? 0;
-        return {
-          title: appData.mp3_title || '未知歌曲',
-          artist: appData.mp3_author || '未知艺术家',
-          play_id: playId,
-          mp3_type: mp3Type
-        };
+        return new Promise((resolve) => {
+          const readInfo = () => {
+            const appData = window.appData || {};
+            return {
+              title: appData.mp3_title || '未知歌曲',
+              artist: appData.mp3_author || '未知艺术家',
+              play_id: window.play_id || '',
+              mp3_type: window.mp3_type ?? 0,
+              mp3_url: window.mp3_url || window.mp3_url_a || '',
+              is_white_url: window.is_white_url ?? false,
+              error_msg: window.error_msg || ''
+            };
+          };
+
+          const startedAt = Date.now();
+          const timer = setInterval(() => {
+            const info = readInfo();
+            if (info.mp3_url || Date.now() - startedAt > 8000) {
+              clearInterval(timer);
+              resolve(info);
+            }
+          }, 250);
+        });
       })()
     `);
 
@@ -63,35 +79,39 @@ cli({
       );
     }
 
-    // 通过 API 获取 MP3 直链
-    const apiResult = await page.evaluate(`
-      (() => {
-        return new Promise((resolve) => {
-          fetch('/api/music', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'X-Custom-Header': 'SecretKey',
-              'X-Requested-With': 'XMLHttpRequest'
-            },
-            body: 'id=${info.play_id}&type=${info.mp3_type}'
-          })
-          .then(r => r.json())
-          .then(data => resolve(data))
-          .catch(err => resolve({ code: 500, msg: err.message }));
-        });
-      })()
-    `);
+    let mp3Url = info.mp3_url || '';
+    if (!mp3Url) {
+      // 通过 API 获取 MP3 直链。请求头需与上游 play.js 保持一致，否则会返回“会话已过期”。
+      const apiResult = await page.evaluate(`
+        (() => {
+          return new Promise((resolve) => {
+            fetch('/api/music', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'X-Custom-Header': 'Key',
+                'X-Requested-With': 'Http'
+              },
+              body: 'id=${info.play_id}&type=${info.mp3_type}'
+            })
+            .then(r => r.json())
+            .then(data => resolve(data))
+            .catch(err => resolve({ code: 500, msg: err.message }));
+          });
+        })()
+      `);
 
-    if (!apiResult || apiResult.code !== 200) {
-      throw new CliError(
-        'API_ERROR',
-        `获取 MP3 链接失败: ${apiResult?.msg || '未知错误'}`,
-        '歌曲可能不支持下载或有版权限制',
-      );
+      if (!apiResult || apiResult.code !== 200) {
+        throw new CliError(
+          'API_ERROR',
+          `获取 MP3 链接失败: ${apiResult?.msg || '未知错误'}`,
+          '歌曲可能不支持下载、请求过于频繁，或站点接口规则已更改',
+        );
+      }
+
+      mp3Url = apiResult.data?.url || '';
     }
 
-    const mp3Url = apiResult.data?.url || '';
     if (!mp3Url) {
       throw new CliError(
         'NO_URL',
@@ -195,8 +215,7 @@ cli({
     let mp3Info: any = {};
     try {
       const { execSync } = await import('node:child_process');
-      // 使用相对路径推导脚本位置
-      const scriptPath = path.join(__dirname, '_analyze_mp3.py');
+      const scriptPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '_analyze_mp3.py');
       if (!fs.existsSync(scriptPath)) {
         console.error(`[警告] MP3 分析脚本不存在: ${scriptPath}`);
       } else {
@@ -213,8 +232,8 @@ cli({
 
     // 构建含码率的文件名：{歌名} - {歌手} [{码率}].mp3
     const bitrate = mp3Info.bitrate || '';
-    const title = mp3Info.title || info.title;
-    const artist = mp3Info.artist || info.artist;
+    const title = info.title || mp3Info.title;
+    const artist = info.artist || mp3Info.artist;
     const bitrateTag = bitrate ? ` [${bitrate}]` : '';
     const finalFileName = `${title} - ${artist}${bitrateTag}.mp3`.replace(/[<>:"/\\|?*]/g, '_');
     const filePath = path.resolve(outputDir, finalFileName);
